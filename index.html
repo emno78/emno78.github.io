@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Ma musique</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#16232b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Musique">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#16232b;--sf:#1f3340;--ln:#2c4553;--tx:#eef3ee;--mu:#8fa7ad;--ac:#f2b84b;color-scheme:dark}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+header{display:flex;align-items:center;gap:12px;padding:18px 16px 4px}
+h1{font-size:26px;font-weight:800;letter-spacing:-.03em}
+#count{color:var(--mu);font-size:14px;flex:1}
+label.add{background:var(--ac);color:#1d2a30;border-radius:999px;padding:9px 16px;font-weight:700;font-size:15px}
+#f{display:none}
+#q{margin:10px 16px;padding:12px 14px;border-radius:12px;border:1px solid var(--ln);background:var(--sf);color:var(--tx);font:inherit}
+#q:focus,button:focus-visible,label.add:focus-within{outline:2px solid var(--ac);outline-offset:2px}
+#list{list-style:none;flex:1;overflow-y:auto;padding:0 8px}
+#list li{display:flex;align-items:center;gap:8px;padding:14px 6px 14px 12px;border-bottom:1px solid var(--ln);border-radius:8px}
+#list li.on{background:var(--sf);box-shadow:inset 3px 0 var(--ac)}
+#list li.empty{display:block;border:0;color:var(--mu);padding:36px 20px;text-align:center;line-height:1.6}
+#list .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#list .x{background:none;border:0;color:var(--mu);font-size:18px;padding:6px 12px}
+footer{background:var(--sf);border-top:1px solid var(--ln);padding:12px 16px calc(10px + env(safe-area-inset-bottom))}
+#title{font-weight:700;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:8px}
+.bar{display:flex;align-items:center;gap:10px;color:var(--mu);font-size:13px;font-variant-numeric:tabular-nums}
+#seek{flex:1;accent-color:var(--ac)}
+.ctl{display:flex;justify-content:center;align-items:center;gap:14px;margin-top:6px}
+.ctl button{background:none;border:0;color:var(--tx);font-size:26px;width:48px;height:48px;border-radius:50%}
+.ctl button.act{color:var(--ac)}
+.ctl #pp{background:var(--ac);color:#1d2a30;width:60px;height:60px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Ma musique</h1>
+  <span id="count"></span>
+  <label class="add">Ajouter<input id="f" type="file" accept="audio/*" multiple></label>
+</header>
+<input id="q" type="search" placeholder="Rechercher un morceau" aria-label="Rechercher">
+<ul id="list"></ul>
+<footer>
+  <div id="title">Aucun morceau en lecture</div>
+  <div class="bar"><span id="cur">0:00</span><input id="seek" type="range" min="0" max="0" step="any" value="0" aria-label="Position"><span id="dur">0:00</span></div>
+  <div class="ctl">
+    <button id="sh" aria-label="Aléatoire">&#8644;</button>
+    <button id="pv" aria-label="Précédent">&#9198;&#xFE0E;</button>
+    <button id="pp" aria-label="Lecture ou pause">&#9654;&#xFE0E;</button>
+    <button id="nx" aria-label="Suivant">&#9197;&#xFE0E;</button>
+    <button id="rp" aria-label="Répéter">&#8635;</button>
+  </div>
+</footer>
+<script>
+const $=s=>document.querySelector(s);
+const audio=new Audio();
+let tracks=[],cur=-1,curId=null,shuffle=false,repeat=0,url=null,seeking=false;
+
+/* Stockage : les morceaux sont gardés dans le navigateur (IndexedDB), sur le téléphone */
+const db=new Promise((ok,ko)=>{
+  const r=indexedDB.open('musique',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('t',{keyPath:'id',autoIncrement:true});
+  r.onsuccess=()=>ok(r.result);
+  r.onerror=()=>ko(r.error);
+});
+const tx=async(mode,fn)=>{
+  const d=await db;
+  return new Promise((ok,ko)=>{
+    const t=d.transaction('t',mode),q=fn(t.objectStore('t'));
+    t.oncomplete=()=>ok(q&&q.result);
+    t.onerror=()=>ko(t.error);
+  });
+};
+
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt=s=>isFinite(s)?Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0'):'0:00';
+
+async function load(){
+  tracks=await tx('readonly',s=>s.getAll());
+  tracks.sort((a,b)=>a.name.localeCompare(b.name,'fr',{numeric:true}));
+  cur=tracks.findIndex(t=>t.id===curId);
+  render();ui();
+}
+
+function render(){
+  const q=$('#q').value.toLowerCase();
+  const rows=tracks.map((t,i)=>({t,i})).filter(x=>x.t.name.toLowerCase().includes(q));
+  $('#list').innerHTML=rows.map(({t,i})=>
+    `<li data-i="${i}" class="${i===cur?'on':''}"><span class="n">${esc(t.name)}</span><button class="x" data-d="${t.id}" aria-label="Supprimer">&#10005;</button></li>`
+  ).join('')||'<li class="empty">'+(tracks.length?'Aucun résultat.':'Aucun morceau pour l’instant.<br>Appuie sur « Ajouter » et choisis tes fichiers audio.')+'</li>';
+  $('#count').textContent=tracks.length+(tracks.length>1?' morceaux':' morceau');
+}
+
+function ui(){
+  $('#title').textContent=tracks[cur]?tracks[cur].name:'Aucun morceau en lecture';
+  $('#pp').innerHTML=audio.paused?'&#9654;&#xFE0E;':'&#9208;&#xFE0E;';
+  $('#sh').classList.toggle('act',shuffle);
+  const r=$('#rp');r.classList.toggle('act',repeat>0);r.textContent=repeat===2?'↻1':'↻';
+  document.querySelectorAll('#list li[data-i]').forEach(li=>li.classList.toggle('on',+li.dataset.i===cur));
+}
+
+function play(i){
+  const t=tracks[i];if(!t)return;
+  cur=i;curId=t.id;
+  if(url)URL.revokeObjectURL(url);
+  url=URL.createObjectURL(t.blob);
+  audio.src=url;audio.play().catch(()=>{});
+  if('mediaSession' in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:t.name,artist:'Ma musique'});
+  ui();
+}
+
+function next(auto){
+  if(!tracks.length)return;
+  if(auto&&repeat===2){audio.currentTime=0;audio.play();return}
+  let i;
+  if(shuffle)i=Math.floor(Math.random()*tracks.length);
+  else{
+    i=cur+1;
+    if(i>=tracks.length){if(repeat===1||!auto)i=0;else{audio.pause();return}}
+  }
+  play(i);
+}
+function prev(){
+  if(!tracks.length)return;
+  if(audio.currentTime>3){audio.currentTime=0;return}
+  play((Math.max(cur,0)-1+tracks.length)%tracks.length);
+}
+
+/* Ajout de morceaux */
+$('#f').onchange=async e=>{
+  try{
+    for(const f of e.target.files)await tx('readwrite',s=>s.add({name:f.name.replace(/\.[^.]+$/,''),blob:f}));
+    if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+  }catch(err){alert('Impossible d’enregistrer ces morceaux. Vérifie l’espace libre sur ton téléphone.')}
+  e.target.value='';load();
+};
+
+/* Liste : toucher = lire, ✕ = supprimer */
+$('#list').onclick=async e=>{
+  const d=e.target.closest('[data-d]');
+  if(d){
+    if(!confirm('Supprimer ce morceau ?'))return;
+    const id=+d.dataset.d;
+    if(id===curId){audio.pause();audio.removeAttribute('src');audio.load();curId=null}
+    await tx('readwrite',s=>s.delete(id));
+    load();return;
+  }
+  const li=e.target.closest('li[data-i]');
+  if(li)play(+li.dataset.i);
+};
+
+$('#q').oninput=render;
+$('#pp').onclick=()=>{if(cur<0){if(tracks.length)play(0)}else audio.paused?audio.play():audio.pause()};
+$('#pv').onclick=prev;
+$('#nx').onclick=()=>next(false);
+$('#sh').onclick=()=>{shuffle=!shuffle;ui()};
+$('#rp').onclick=()=>{repeat=(repeat+1)%3;ui()};
+
+/* Barre de progression */
+audio.ontimeupdate=()=>{if(!seeking)$('#seek').value=audio.currentTime;$('#cur').textContent=fmt(audio.currentTime)};
+audio.onloadedmetadata=()=>{$('#seek').max=audio.duration;$('#dur').textContent=fmt(audio.duration)};
+audio.onplay=audio.onpause=ui;
+audio.onended=()=>next(true);
+audio.onerror=()=>{if(audio.src)$('#title').textContent='Fichier illisible'};
+$('#seek').oninput=()=>{seeking=true;$('#cur').textContent=fmt($('#seek').value)};
+$('#seek').onchange=()=>{audio.currentTime=$('#seek').value;seeking=false};
+
+/* Commandes de l’écran verrouillé et du casque */
+if('mediaSession' in navigator){
+  const m=navigator.mediaSession;
+  m.setActionHandler('play',()=>audio.play());
+  m.setActionHandler('pause',()=>audio.pause());
+  m.setActionHandler('previoustrack',prev);
+  m.setActionHandler('nexttrack',()=>next(false));
+  m.setActionHandler('seekto',d=>{audio.currentTime=d.seekTime});
+}
+
+/* Fonctionnement hors ligne : l’appli se garde en cache la première fois */
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
+
+load();
+</script>
+</body>
+</html>
